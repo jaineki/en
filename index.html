@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Code Vault</title>
+<style>
+  :root{--bg:#0f1115;--card:#181b22;--line:#2a2f3a;--txt:#e8eaf0;--mute:#8b93a7;--acc:#3b82f6;--ok:#34d399;--bad:#f87171}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,sans-serif}
+  main{max-width:820px;margin:0 auto;padding:18px 14px 40px}
+  h1{font-size:22px;margin:4px 0 14px}
+  label{display:block;font-size:13px;color:var(--mute);margin:14px 0 6px}
+  textarea{width:100%;height:26vh;min-height:150px;resize:vertical;background:var(--card);color:var(--txt);
+    border:1px solid var(--line);border-radius:10px;padding:10px;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace}
+  textarea:focus{outline:2px solid var(--acc);border-color:transparent}
+  .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  button{flex:1;min-width:90px;padding:12px;border-radius:10px;border:0;background:var(--acc);color:#fff;font-size:15px;font-weight:600;cursor:pointer}
+  button.ghost{background:var(--card);color:var(--txt);border:1px solid var(--line)}
+  .tabs{display:flex;gap:6px;background:var(--card);border:1px solid var(--line);padding:4px;border-radius:12px;width:max-content}
+  .tabs button{flex:none;min-width:70px;background:transparent;color:var(--mute);padding:8px 16px}
+  .tabs button.on{background:var(--acc);color:#fff}
+  #st{min-height:20px;margin-top:10px;font-size:14px;color:var(--mute)}
+  #st.ok{color:var(--ok)} #st.bad{color:var(--bad)}
+</style>
+</head>
+<body>
+<main>
+  <h1>&#128274; Code Vault</h1>
+
+  <div class="tabs">
+    <button id="tHtml" class="on">HTML</button>
+    <button id="tJs">JS</button>
+  </div>
+
+  <label for="in">Paste your full code here: it encrypts automatically. Paste encrypted text and it decrypts.</label>
+  <textarea id="in" spellcheck="false" placeholder="&lt;!DOCTYPE html&gt; ... or your JavaScript ... or HTMLCRYPT1:..."></textarea>
+
+  <div class="row">
+    <button id="enc">Encrypt</button>
+    <button id="dec">Decrypt</button>
+    <button id="clr" class="ghost">Clear</button>
+  </div>
+  <div id="st"></div>
+
+  <label for="out">Result</label>
+  <textarea id="out" readonly spellcheck="false"></textarea>
+  <div class="row">
+    <button id="cp">Copy</button>
+    <button id="dl" class="ghost">Download</button>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const MAGIC = { html: "HTMLCRYPT1:", js: "JSCRYPT1:" };
+let kind = "html", last = { action: "encrypt", kind: "html" };
+
+function setKind(k) {
+  kind = k;
+  $("tHtml").classList.toggle("on", k === "html");
+  $("tJs").classList.toggle("on", k === "js");
+}
+function status(msg, cls = "") { const s = $("st"); s.textContent = msg; s.className = cls; }
+
+// Decide what to do with pasted text
+function detect(text) {
+  const t = text.trim();
+  if (t.startsWith(MAGIC.html)) return { action: "decrypt", kind: "html" };
+  if (t.startsWith(MAGIC.js))   return { action: "decrypt", kind: "js" };
+  return { action: "encrypt", kind: t.startsWith("<") ? "html" : "js" };
+}
+
+async function run(action, k) {
+  const text = $("in").value;
+  if (!text.trim()) return status("Paste some code first.", "bad");
+  status("Working…");
+  try {
+    const r = await fetch("/api/" + action, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: k, text })
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "Something went wrong");
+    $("out").value = j.result;
+    last = { action, kind: k };
+    status(action === "encrypt" ? "Encrypted ✔" : "Decrypted ✔", "ok");
+  } catch (e) {
+    $("out").value = "";
+    status(e.message === "Failed to fetch" ? "Cannot reach server.py. Is it running?" : e.message, "bad");
+  }
+}
+
+// Paste = automatic encrypt (or decrypt if it's already encrypted)
+$("in").addEventListener("paste", () => setTimeout(() => {
+  const d = detect($("in").value);
+  setKind(d.kind);
+  run(d.action, d.kind);
+}, 0));
+
+$("tHtml").onclick = () => setKind("html");
+$("tJs").onclick = () => setKind("js");
+$("enc").onclick = () => run("encrypt", kind);
+$("dec").onclick = () => {
+  const d = detect($("in").value);
+  const k = d.action === "decrypt" ? d.kind : kind;
+  setKind(k);
+  run("decrypt", k);
+};
+$("clr").onclick = () => { $("in").value = ""; $("out").value = ""; status(""); };
+
+$("cp").onclick = async () => {
+  const v = $("out").value;
+  if (!v) return status("Nothing to copy.", "bad");
+  try { await navigator.clipboard.writeText(v); }
+  catch { $("out").select(); document.execCommand("copy"); }
+  status("Copied ✔", "ok");
+};
+
+$("dl").onclick = () => {
+  const v = $("out").value;
+  if (!v) return status("Nothing to download.", "bad");
+  const name = last.action === "encrypt" ? `encrypted-${last.kind}.txt` : `decrypted.${last.kind}`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([v], { type: "text/plain" }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+</script>
+</body>
+</html>
