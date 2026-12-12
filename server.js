@@ -68,6 +68,55 @@ async function decrypt(kind, token) {
   }
 }
 
+// ---------- protected page (self-decrypting HTML that opens in any browser) ----------
+// Browsers can't do scrypt, so this uses PBKDF2 (supported by WebCrypto).
+const PBKDF2_ITER = 600000;
+const PAGE_LOADER = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Protected</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#111;color:#eee;font-family:system-ui,sans-serif}
+form{display:flex;flex-direction:column;gap:12px;width:min(320px,86vw)}
+input,button{padding:12px;border-radius:8px;border:1px solid #444;background:#1c1c1c;color:#eee;font-size:16px}
+button{background:#3b82f6;border:0;cursor:pointer}
+#err{color:#f87171;min-height:1.2em;font-size:14px}
+</style></head><body>
+<form id="f"><div>&#128274; Enter password</div>
+<input id="pw" type="password" autocomplete="current-password" autofocus>
+<button>Unlock</button><div id="err"></div></form>
+<script>
+const DATA="__DATA__",ITER=__ITER__;
+const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function dec(pw){
+  const d=b64(DATA),salt=d.slice(0,16),iv=d.slice(16,28),ct=d.slice(28);
+  const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveKey"]);
+  const key=await crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:ITER,hash:"SHA-256"},km,{name:"AES-GCM",length:256},false,["decrypt"]);
+  return new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv},key,ct));
+}
+document.getElementById("f").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const err=document.getElementById("err");err.textContent="";
+  try{
+    const html=await dec(document.getElementById("pw").value);
+    document.open();document.write(html);document.close();
+  }catch(x){err.textContent=(window.crypto&&crypto.subtle)?"Wrong password":"Needs https:// or localhost";}
+});
+</script></body></html>
+`;
+
+async function protect(html, pagePassword) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = await new Promise((resolve, reject) =>
+    crypto.pbkdf2(pagePassword, salt, PBKDF2_ITER, 32, 'sha256', (e, k) => (e ? reject(e) : resolve(k))));
+  const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([c.update(html, 'utf8'), c.final()]);
+  const blob = Buffer.concat([salt, iv, ct, c.getAuthTag()]).toString('base64');
+  return PAGE_LOADER.replace('__DATA__', () => blob).replace('__ITER__', () => String(PBKDF2_ITER));
+}
+
 // ---------- sessions (signed cookie) ----------
 const sign = (p) => crypto.createHmac('sha256', SESSION_SECRET).update(p).digest('base64url');
 const revoked = new Set();
@@ -199,6 +248,17 @@ const server = http.createServer(async (req, res) => {
       const s = validSession(req);
       if (s) revoked.add(s.n);
       return json(res, 200, { ok: true }, { 'Set-Cookie': cookie(req, '', 0) });
+    }
+
+    if (p === '/api/protect') {
+      if (!validSession(req)) return json(res, 401, { error: 'Please log in.' });
+      const { text, pagePassword } = await readJson(req);
+      if (typeof text !== 'string' || !text.trim()) return json(res, 400, { error: 'Bad request.' });
+      const pw = typeof pagePassword === 'string' && pagePassword ? pagePassword : PASSWORD;
+      if (pw.length < 8) throw new UserError('Page password must be at least 8 characters.');
+      // accepts plain HTML, or text already encrypted by this vault
+      const html = text.trim().startsWith(MAGIC.html) ? await decrypt('html', text) : text;
+      return json(res, 200, { result: await protect(html, pw) });
     }
 
     if (p === '/api/encrypt' || p === '/api/decrypt') {
